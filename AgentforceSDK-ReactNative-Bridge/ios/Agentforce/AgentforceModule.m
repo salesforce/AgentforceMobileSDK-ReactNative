@@ -171,4 +171,7 @@ RCT_EXTERN_METHOD(setSpeechTranscriptWithRequestId:(NSString *)transcript
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(cleanupAudioFile:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 @end

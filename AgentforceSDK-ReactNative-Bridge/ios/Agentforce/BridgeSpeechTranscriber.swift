@@ -125,7 +125,6 @@ final class BridgeSpeechTranscriber: NSObject, AgentforceSpeechTranscriber, AVAu
             activeDelegate?.isTranscribing = false
             self.phase = .idle
             self.currentRequestId = nil
-            self.cleanupAudioFile()
         }
 
         return true
@@ -167,7 +166,7 @@ final class BridgeSpeechTranscriber: NSObject, AgentforceSpeechTranscriber, AVAu
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
-    private func cleanupAudioFile() {
+    func cleanupAudioFile() {
         if let url = currentAudioFileURL {
             try? FileManager.default.removeItem(at: url)
             currentAudioFileURL = nil

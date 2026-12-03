@@ -1261,6 +1261,17 @@ class AgentforceModule: RCTEventEmitter {
         }
     }
 
+    @objc(cleanupAudioFile:rejecter:)
+    func cleanupAudioFile(
+        _ resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        Task { @MainActor in
+            bridgeSpeechTranscriber.cleanupAudioFile()
+            resolve(nil)
+        }
+    }
+
     // MARK: - View Provider
 
     /// Register a React Native component as a custom view provider for specified types.

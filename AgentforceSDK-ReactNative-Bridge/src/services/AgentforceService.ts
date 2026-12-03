@@ -1417,6 +1417,16 @@ class AgentforceService {
   }
 
   /**
+   * Delete the temporary recorded audio file from the native cache.
+   * Call this from the host app after receiving the STT API response.
+   */
+  async cleanupAudioFile(): Promise<void> {
+    if (typeof AgentforceModule?.cleanupAudioFile === 'function') {
+      return AgentforceModule.cleanupAudioFile();
+    }
+  }
+
+  /**
    * Clean up resources.
    *
    * Call this when the service is no longer needed (e.g., app shutdown).

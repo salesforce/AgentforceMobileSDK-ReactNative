@@ -252,12 +252,10 @@ class BridgeSpeechTranscriber(
         mainHandler.post {
             try {
                 performTranscriptInjection(text, activity)
-                cleanupAudioFile()
                 currentRequestId = null
                 promise?.resolve(null)
             } catch (e: Exception) {
                 Log.e(TAG, "Error delivering transcript callbacks: ${e.message}", e)
-                cleanupAudioFile()
                 currentRequestId = null
                 promise?.reject("DELIVERY_ERROR", e.message, e)
             }
@@ -390,13 +388,21 @@ class BridgeSpeechTranscriber(
         return null
     }
 
-    private fun cleanupAudioFile() {
+    fun cleanupAudioFile(promise: Promise? = null) {
         try {
             currentAudioFile?.let {
-                if (it.exists()) it.delete()
+                if (it.exists()) {
+                    val deleted = it.delete()
+                    Log.d(TAG, "cleanupAudioFile: ${it.absolutePath}, deleted=$deleted")
+                }
             }
-        } catch (_: Exception) {}
-        currentAudioFile = null
+            currentAudioFile = null
+            promise?.resolve(null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Error cleaning up audio file: ${e.message}", e)
+            currentAudioFile = null
+            promise?.reject("CLEANUP_ERROR", e.message, e)
+        }
     }
 
     // endregion

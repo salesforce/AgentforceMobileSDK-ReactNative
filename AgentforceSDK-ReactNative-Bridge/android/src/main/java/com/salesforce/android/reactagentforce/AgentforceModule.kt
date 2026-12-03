@@ -1362,6 +1362,12 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
         bridgeSpeechTranscriber.setTranscript(transcript, requestId, promise)
     }
 
+    @ReactMethod
+    fun cleanupAudioFile(promise: Promise) {
+        Log.d(TAG, "cleanupAudioFile called")
+        bridgeSpeechTranscriber.cleanupAudioFile(promise)
+    }
+
     // endregion
 
     // endregion
