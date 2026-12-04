@@ -69,6 +69,17 @@ interface BaseAgentConfig {
 
   /** Optional cross-platform visual customization for the native Agentforce UI. */
   appearance?: AgentforceAppearance;
+
+  /**
+   * Optional flag to enable custom voice transcription.
+   */
+  customVoiceTranscribe?: boolean;
+
+  /**
+   * Optional maximum duration (in seconds) for a single custom voice recording
+   * (e.g. `1200` for 20 minutes). Can also be specified inside `voiceOptions`.
+   */
+  maxRecordingDurationSeconds?: number;
 }
 
 /**
