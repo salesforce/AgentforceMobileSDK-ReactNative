@@ -41,6 +41,10 @@ class BridgeSpeechTranscriber(
 
     var module: AgentforceModule? = null
 
+    /** Maximum recording duration in seconds (`null` or `<= 0` means unlimited). */
+    @Volatile
+    var maxRecordingDurationSeconds: Double? = null
+
     private var mediaRecorder: MediaRecorder? = null
     private var isRecording: Boolean = false
 
@@ -152,6 +156,24 @@ class BridgeSpeechTranscriber(
                 setAudioChannels(1)
                 setAudioEncodingBitRate(64000)
                 setOutputFile(file.absolutePath)
+                val maxDurationSec = maxRecordingDurationSeconds
+                if (maxDurationSec != null && maxDurationSec > 0.0) {
+                    val maxDurationMs = (maxDurationSec * 1000.0)
+                        .toLong()
+                        .coerceAtMost(Int.MAX_VALUE.toLong())
+                        .toInt()
+                    if (maxDurationMs > 0) {
+                        setMaxDuration(maxDurationMs)
+                        setOnInfoListener { _, what, _ ->
+                            if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                                Log.i(TAG, "Max recording duration reached (${maxDurationSec}s); stopping recording")
+                                mainHandler.post {
+                                    stopRecording(autoStoppedByMaxDuration = true)
+                                }
+                            }
+                        }
+                    }
+                }
                 prepare()
                 start()
             }
@@ -174,7 +196,7 @@ class BridgeSpeechTranscriber(
     }
 
     @Synchronized
-    private fun stopRecording() {
+    private fun stopRecording(autoStoppedByMaxDuration: Boolean = false) {
         if (!isRecording && mediaRecorder == null) {
             Log.d(TAG, "stopRecording called but not recording")
             return
@@ -197,7 +219,7 @@ class BridgeSpeechTranscriber(
             isRecording = false
         }
 
-        if (!stopSucceeded) {
+        if (!stopSucceeded && !autoStoppedByMaxDuration) {
             Log.w(TAG, "stopRecording failed; aborting upload")
             cleanupAudioFile()
             currentRequestId = null

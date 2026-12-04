@@ -21,6 +21,9 @@ final class BridgeSpeechTranscriber: NSObject, AgentforceSpeechTranscriber, AVAu
     weak var delegate: AgentforceSpeechTranscriberDelegate?
     weak var module: AgentforceModule?
 
+    /// Maximum recording duration in seconds (`nil` or `<= 0` means unlimited).
+    var maxRecordingDurationSeconds: TimeInterval?
+
     private var audioRecorder: AVAudioRecorder?
     private(set) var phase: TranscribingPhase = .idle
     private(set) var currentRequestId: String?
@@ -147,12 +150,25 @@ final class BridgeSpeechTranscriber: NSObject, AgentforceSpeechTranscriber, AVAu
 
         audioRecorder = try AVAudioRecorder(url: fileURL, settings: settings)
         audioRecorder?.delegate = self
-        guard audioRecorder?.record() == true else {
+        let started: Bool
+        if let maxDuration = maxRecordingDurationSeconds, maxDuration > 0 {
+            started = audioRecorder?.record(forDuration: maxDuration) ?? false
+        } else {
+            started = audioRecorder?.record() ?? false
+        }
+        guard started else {
             throw NSError(
                 domain: "BridgeSpeechTranscriber",
                 code: 1003,
                 userInfo: [NSLocalizedDescriptionKey: "Failed to start audio recording."]
             )
+        }
+    }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self = self, self.phase == .recording else { return }
+            self.stopTranscribing()
         }
     }
 

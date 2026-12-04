@@ -250,6 +250,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
                 val flags = getFeatureFlagsFromConfigOrPrefs(config)
                 saveFeatureFlagsToPrefs(flags)
                 val customVoiceTranscribe = isCustomVoiceTranscribeEnabled(config)
+                bridgeSpeechTranscriber.maxRecordingDurationSeconds = parseMaxRecordingDurationSeconds(config)
                 val featureFlagSettings = AgentforceFeatureFlagSettings.builder()
                     .enableMultiAgent(flags.enableMultiAgent)
                     .enableMultiModalInput(flags.enableMultiModalInput)
@@ -408,6 +409,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
             try {
                 // Create AgentforceConfiguration for FullConfig mode
                 val customVoiceTranscribe = isCustomVoiceTranscribeEnabled(config)
+                bridgeSpeechTranscriber.maxRecordingDurationSeconds = parseMaxRecordingDurationSeconds(config)
                 val featureFlagSettings = AgentforceFeatureFlagSettings.builder()
                     .enableMultiAgent(flags.enableMultiAgent)
                     .enableMultiModalInput(flags.enableMultiModalInput)
@@ -777,6 +779,27 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
             }
         }
         return false
+    }
+
+    /**
+     * Reads `maxRecordingDurationSeconds` from top-level config or `voiceOptions`.
+     * Returns `null` when omitted or non-positive.
+     */
+    private fun parseMaxRecordingDurationSeconds(config: ReadableMap): Double? {
+        if (config.hasKey("maxRecordingDurationSeconds") && config.getType("maxRecordingDurationSeconds") == ReadableType.Number) {
+            val value = config.getDouble("maxRecordingDurationSeconds")
+            return if (value > 0.0) value else null
+        }
+        if (config.hasKey("voiceOptions") && config.getType("voiceOptions") == ReadableType.Map) {
+            val voiceOpts = config.getMap("voiceOptions")
+            if (voiceOpts != null && voiceOpts.hasKey("maxRecordingDurationSeconds") &&
+                voiceOpts.getType("maxRecordingDurationSeconds") == ReadableType.Number
+            ) {
+                val value = voiceOpts.getDouble("maxRecordingDurationSeconds")
+                return if (value > 0.0) value else null
+            }
+        }
+        return null
     }
 
     /**

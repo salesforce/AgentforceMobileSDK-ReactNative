@@ -279,6 +279,19 @@ class AgentforceModule: RCTEventEmitter {
         return false
     }
 
+    private static func maxRecordingDurationSeconds(from configDict: [String: Any]) -> TimeInterval? {
+        if let num = configDict["maxRecordingDurationSeconds"] as? NSNumber {
+            let val = num.doubleValue
+            return val > 0 ? val : nil
+        }
+        if let voiceOpts = configDict["voiceOptions"] as? [String: Any],
+           let num = voiceOpts["maxRecordingDurationSeconds"] as? NSNumber {
+            let val = num.doubleValue
+            return val > 0 ? val : nil
+        }
+        return nil
+    }
+
     // MARK: - Service Agent Configuration
 
     @MainActor
@@ -342,6 +355,7 @@ class AgentforceModule: RCTEventEmitter {
         let defaultClosedCaptionsEnabled = Self.defaultClosedCaptionsEnabled(from: configDict)
         saveFeatureFlagsToUserDefaults(flags)
         let customVoiceTranscribe = Self.isCustomVoiceTranscribeEnabled(from: configDict)
+        bridgeSpeechTranscriber.maxRecordingDurationSeconds = Self.maxRecordingDurationSeconds(from: configDict)
         let featureFlagSettings = AgentforceFeatureFlagSettings(
             enableMultiModalInput: flags.enableMultiModalInput,
             enablePDFFileUpload: flags.enablePDFUpload,
@@ -496,6 +510,7 @@ class AgentforceModule: RCTEventEmitter {
         let dataProvider = createDataProvider(network: network)
 
         let customVoiceTranscribe = Self.isCustomVoiceTranscribeEnabled(from: configDict)
+        bridgeSpeechTranscriber.maxRecordingDurationSeconds = Self.maxRecordingDurationSeconds(from: configDict)
 
         var fullConfiguration = AgentforceConfiguration(
             user: user,

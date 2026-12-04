@@ -55,6 +55,16 @@ export interface VoiceOptions {
    * Whether custom voice transcription is enabled.
    */
   customVoiceTranscribe?: boolean;
+
+  /**
+   * Maximum duration (in seconds) for a single custom voice recording.
+   *
+   * When set to a positive number (e.g. `1200` for 20 minutes), recording
+   * automatically stops once this limit is reached and emits
+   * `onSpeechAudioRecorded` with the captured audio file.
+   * `undefined` or non-positive values disable the limit.
+   */
+  maxRecordingDurationSeconds?: number;
 }
 
 /**
