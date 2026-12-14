@@ -41,6 +41,13 @@ class AgentforceModule: RCTEventEmitter {
     /// Current conversation
     private var currentConversation: AgentConversation?
 
+    /// The resolved settings used to build the live Service Agent client. Keep
+    /// these instead of reparsing persisted settings when starting fresh.
+    private var serviceAgentConfiguration: ServiceAgentConfiguration?
+    private let conversationLifecycle = BridgeConversationLifecycle()
+    private weak var conversationViewController: UIViewController?
+    private var conversationDismissalTask: Task<Void, Never>?
+
     /// Current mode configuration
     private var currentMode: AgentMode?
 
@@ -177,6 +184,10 @@ class AgentforceModule: RCTEventEmitter {
             reject("INVALID_CONFIG", "Missing 'type' field (must be 'service' or 'employee')", nil)
             return
         }
+        guard type == "service" || type == "employee" else {
+            reject("INVALID_CONFIG", "Invalid type '\(type)'. Must be 'service' or 'employee'", nil)
+            return
+        }
 
         // Parse voice options up-front but pass them in as a `let` argument to the
         // per-mode configurators rather than stashing on `self`. The value lives only
@@ -192,22 +203,19 @@ class AgentforceModule: RCTEventEmitter {
             credentialProvider.onCredentialError = { [weak logger = bridgeLogger] error in
                 logger?.log(error.localizedDescription, level: .error)
             }
-            do {
+            await performConversationOperation(code: "CONFIG_ERROR", resolve: resolve, reject: reject) {
                 switch type {
                 case "service":
                     try await configureServiceAgent(configDict, voiceSessionOptions: voiceSessionOptions)
-                    resolve(["success": true, "mode": "service"])
+                    return ["success": true, "mode": "service"]
 
                 case "employee":
                     try await configureEmployeeAgent(configDict, voiceSessionOptions: voiceSessionOptions)
-                    resolve(["success": true, "mode": "employee"])
+                    return ["success": true, "mode": "employee"]
 
                 default:
-                    reject("INVALID_CONFIG", "Invalid type '\(type)'. Must be 'service' or 'employee'", nil)
+                    throw AgentConfigError.missingRequiredField("type must be 'service' or 'employee'")
                 }
-            } catch {
-                print("[AgentforceModule] ❌ Configuration failed: \(error)")
-                reject("CONFIG_ERROR", error.localizedDescription, error)
             }
         }
     }
@@ -342,6 +350,7 @@ class AgentforceModule: RCTEventEmitter {
 
         // All throwing validation is complete; commit the Service Agent transition.
         await closeCurrentConversation()
+        guard !isInvalidated else { throw CancellationError() }
         cleanupClient()
         credentialProvider.configure(serviceAgent: config)
         currentMode = .service(config: config)
@@ -357,12 +366,21 @@ class AgentforceModule: RCTEventEmitter {
 
         // Always pass bridgeViewProvider so late registrations take effect.
         // canHandle() returns false when the map is empty, matching nil behavior.
-        agentforceClient = await AgentforceClient(
+        let client = await makeServiceAgentClient(configuration: serviceConfig)
+        guard !isInvalidated else { throw CancellationError() }
+        serviceAgentConfiguration = serviceConfig
+        agentforceClient = client
+    }
+
+    @MainActor
+    private func makeServiceAgentClient(configuration: ServiceAgentConfiguration) async -> AgentforceClient {
+        let client = await AgentforceClient(
             credentialProvider: credentialProvider,
-            mode: .serviceAgent(serviceConfig),
+            mode: .serviceAgent(configuration),
             viewProvider: bridgeViewProvider
         )
-        agentforceClient?.hiddenPreChatFieldDelegate = bridgeHiddenPreChat
+        client.hiddenPreChatFieldDelegate = bridgeHiddenPreChat
+        return client
     }
 
     // MARK: - Employee Agent Configuration
@@ -626,7 +644,7 @@ class AgentforceModule: RCTEventEmitter {
             // Skip if the RN bridge has torn this module down (hot reload) so we
             // don't run bridge work or resolve promises into a dead JS runtime.
             guard !isInvalidated else { return }
-            do {
+            await performConversationOperation(code: "LAUNCH_ERROR", resolve: resolve, reject: reject) {
                 guard let client = agentforceClient, let mode = currentMode else {
                     throw AgentConfigError.notConfigured
                 }
@@ -656,19 +674,16 @@ class AgentforceModule: RCTEventEmitter {
                     }
                 }
 
+                let presentationID = UUID()
                 if initialModeString == "voiceOnly" {
                     // The standalone voice view has no combined chat or text UI.
                     // Its factory is deprecated, but the replacement chat view
                     // presents the combined experience used by "voice".
                     let voiceView = try client.createAgentforceVoiceView(
                         conversation: conversation,
-                        onContainerClose: { [weak self] in
-                            Task { @MainActor in
-                                self?.dismissConversation()
-                            }
-                        }
+                        onContainerClose: conversationCloseHandler(for: presentationID)
                     )
-                    presentConversationView(voiceView)
+                    try await presentConversationView(voiceView, presentationID: presentationID)
                 } else {
                     let initialMode: AgentforceViewMode = (initialModeString == "voice") ? .voice : .chat
                     let chatView = try client.createAgentforceChatView(
@@ -677,23 +692,12 @@ class AgentforceModule: RCTEventEmitter {
                         delegate: bridgeUIDelegate,
                         showTopBar: true,
                         voiceCloseBehavior: voiceCloseBehavior,
-                        onContainerClose: { [weak self] in
-                            Task { @MainActor in
-                                self?.dismissConversation()
-                            }
-                        },
+                        onContainerClose: conversationCloseHandler(for: presentationID),
                         navigationBarBuilder: navigationBarBuilder
                     )
-                    presentConversationView(chatView)
+                    try await presentConversationView(chatView, presentationID: presentationID)
                 }
-                resolve(["success": true])
-            } catch {
-                print("[AgentforceModule] ❌ Launch failed: \(error)")
-                let desc = (error as NSError).localizedDescription
-                let hint = desc.contains("sessionId")
-                    ? " Session start failed (400 = config; 500 = server/org). See docs/TROUBLESHOOTING.md."
-                    : ""
-                reject("LAUNCH_ERROR", error.localizedDescription + hint, error)
+                return ["success": true]
             }
         }
     }
@@ -708,37 +712,82 @@ class AgentforceModule: RCTEventEmitter {
             // Skip if the RN bridge has torn this module down (hot reload) so we
             // don't run bridge work or resolve promises into a dead JS runtime.
             guard !isInvalidated else { return }
-            do {
-                await closeCurrentConversation()
-
-                guard let client = agentforceClient, let mode = currentMode else {
+            await performConversationOperation(code: "START_NEW_ERROR", resolve: resolve, reject: reject) {
+                guard let configuredClient = agentforceClient, let mode = currentMode else {
                     throw AgentConfigError.notConfigured
                 }
 
-                let conversation = try getOrCreateConversation(client: client, mode: mode, forceNew: true)
+                let client: AgentforceClient
+                let conversation: AgentConversation
+                switch mode {
+                case .service(let config):
+                    (client, conversation) = try await startFreshServiceAgentConversation(config: config)
+                case .employee:
+                    await closeCurrentConversation()
+                    client = configuredClient
+                    conversation = try getOrCreateConversation(client: client, mode: mode, forceNew: true)
+                }
 
+                let presentationID = UUID()
                 let chatView = try client.createAgentforceChatView(
                     conversation: conversation,
                     delegate: bridgeUIDelegate,
                     showTopBar: true,
-                    onContainerClose: { [weak self] in
-                        Task { @MainActor in
-                            self?.dismissConversation()
-                        }
-                    },
+                    onContainerClose: conversationCloseHandler(for: presentationID),
                     navigationBarBuilder: navigationBarBuilder
                 )
 
-                presentConversationView(chatView)
-                resolve(["success": true])
-            } catch {
-                print("[AgentforceModule] ❌ Start new conversation failed: \(error)")
-                reject("START_NEW_ERROR", error.localizedDescription, error)
+                try await presentConversationView(chatView, presentationID: presentationID)
+                return ["success": true]
             }
         }
     }
 
     // MARK: - Conversation Helpers
+
+    @MainActor
+    private func performConversationOperation(
+        code: String,
+        resolve: RCTPromiseResolveBlock,
+        reject: RCTPromiseRejectBlock,
+        operation: () async throws -> Any?
+    ) async {
+        guard !isInvalidated else { return }
+        do {
+            let result = try await conversationLifecycle.perform(operation)
+            guard !isInvalidated else { return }
+            resolve(result)
+        } catch {
+            guard !isInvalidated else { return }
+            reject(code, error.localizedDescription, error)
+        }
+    }
+
+    /// A fresh client has a fresh Service Agent manager cache. End the outgoing
+    /// session without closing it: the native close path destroys shared Messaging
+    /// storage, which can still be used by pending delivery acknowledgements.
+    @MainActor
+    private func startFreshServiceAgentConversation(
+        config: ServiceAgentModeConfig
+    ) async throws -> (AgentforceClient, AgentConversation) {
+        guard let configuration = serviceAgentConfiguration else {
+            throw AgentConfigError.notConfigured
+        }
+        if let outgoing = currentConversation, !outgoing.hasEnded {
+            try await outgoing.endConversation()
+        }
+        guard !isInvalidated else { throw CancellationError() }
+
+        let client = await makeServiceAgentClient(configuration: configuration)
+        guard !isInvalidated else { throw CancellationError() }
+        let conversation = client.startAgentforceConversation(
+            forESDeveloperName: config.esDeveloperName,
+            sessionId: nil
+        )
+        agentforceClient = client
+        currentConversation = conversation
+        return (client, conversation)
+    }
 
     // Isolated to the main actor: `client.startAgentforceConversation(...)` is @MainActor in the
     // SDK, and both callers (launchConversation / startNewConversation) already invoke this from
@@ -835,19 +884,20 @@ class AgentforceModule: RCTEventEmitter {
             // Skip if the RN bridge has torn this module down (hot reload) so we
             // don't run bridge work or resolve promises into a dead JS runtime.
             guard !isInvalidated else { return }
-            let oldAgentId = UserDefaults.standard.string(forKey: "EmployeeAgentId") ?? ""
-            let newAgentId = agentId.trimmingCharacters(in: .whitespaces)
+            await performConversationOperation(code: "CONFIG_ERROR", resolve: resolve, reject: reject) {
+                let oldAgentId = UserDefaults.standard.string(forKey: "EmployeeAgentId") ?? ""
+                let newAgentId = agentId.trimmingCharacters(in: .whitespaces)
 
-            UserDefaults.standard.set(newAgentId, forKey: "EmployeeAgentId")
+                UserDefaults.standard.set(newAgentId, forKey: "EmployeeAgentId")
 
-            // Clear conversation if agent ID changed
-            if oldAgentId != newAgentId {
-                print("[AgentforceModule] ⚠️ Agent ID changed ('\(oldAgentId)' → '\(newAgentId)') - clearing conversation")
-                await closeCurrentConversation()
-                cleanupClient()
+                // Clear conversation if agent ID changed
+                if oldAgentId != newAgentId {
+                    print("[AgentforceModule] ⚠️ Agent ID changed ('\(oldAgentId)' → '\(newAgentId)') - clearing conversation")
+                    await closeCurrentConversation()
+                    cleanupClient()
+                }
+                return nil
             }
-
-            resolve(nil)
         }
     }
 
@@ -1367,6 +1417,7 @@ class AgentforceModule: RCTEventEmitter {
         currentConversation = nil
         agentforceClient = nil
         appliedEmployeeConfiguration = nil
+        serviceAgentConfiguration = nil
         bridgeHiddenPreChat.setFields([:])
     }
 
@@ -1380,16 +1431,18 @@ class AgentforceModule: RCTEventEmitter {
             // Skip if the RN bridge has torn this module down (hot reload) so we
             // don't run bridge work or resolve promises into a dead JS runtime.
             guard !isInvalidated else { return }
-            await closeCurrentConversation()
-            dismissConversation()
-            resolve(["success": true])
+            await performConversationOperation(code: "CLOSE_ERROR", resolve: resolve, reject: reject) {
+                await closeCurrentConversation()
+                await dismissConversationView()
+                return ["success": true]
+            }
         }
     }
 
     /// Dismiss the conversation UI while preserving the conversation and its history.
     ///
     /// Programmatic equivalent of the in-chat close (X) button: it only dismisses the
-    /// presented UI via `dismissConversation()` and deliberately leaves
+    /// presented UI and deliberately leaves
     /// `currentConversation` alive, so the next `launchConversation` reuses it with
     /// history preserved. Contrast with `closeConversation`, which ends the conversation
     /// (via `closeCurrentConversation()`) before dismissing.
@@ -1402,8 +1455,10 @@ class AgentforceModule: RCTEventEmitter {
             // Skip if the RN bridge has torn this module down (hot reload) so we
             // don't run bridge work or resolve promises into a dead JS runtime.
             guard !isInvalidated else { return }
-            dismissConversation()
-            resolve(["success": true])
+            await performConversationOperation(code: "DISMISS_ERROR", resolve: resolve, reject: reject) {
+                await dismissConversationView()
+                return ["success": true]
+            }
         }
     }
 
@@ -1594,47 +1649,93 @@ class AgentforceModule: RCTEventEmitter {
             // Skip if the RN bridge has torn this module down (hot reload) so we
             // don't run bridge work or resolve promises into a dead JS runtime.
             guard !isInvalidated else { return }
-            await closeCurrentConversation()
-            cleanupClient()
-            currentMode = nil
-            credentialProvider.reset()
-            bridgeViewProvider.reset()
-            bridgeSplashScreenProvider.reset()
-            UserDefaults.standard.removeObject(forKey: "ServiceAgentSiteUrl")
-            UserDefaults.standard.removeObject(forKey: "ServiceAgentOrgUrl")
-            UserDefaults.standard.removeObject(forKey: "ServiceAgentDevName")
-            UserDefaults.standard.removeObject(forKey: "EmployeeAgentId")
-            resolve(["success": true])
+            await performConversationOperation(code: "RESET_ERROR", resolve: resolve, reject: reject) {
+                await closeCurrentConversation()
+                cleanupClient()
+                currentMode = nil
+                credentialProvider.reset()
+                bridgeViewProvider.reset()
+                bridgeSplashScreenProvider.reset()
+                UserDefaults.standard.removeObject(forKey: "ServiceAgentSiteUrl")
+                UserDefaults.standard.removeObject(forKey: "ServiceAgentOrgUrl")
+                UserDefaults.standard.removeObject(forKey: "ServiceAgentDevName")
+                UserDefaults.standard.removeObject(forKey: "EmployeeAgentId")
+                return ["success": true]
+            }
         }
     }
 
     // MARK: - UI Presentation Helpers
 
     @MainActor
-    private func presentConversationView<Content: View>(_ conversationView: Content) {
+    private func presentConversationView<Content: View>(
+        _ conversationView: Content,
+        presentationID: UUID
+    ) async throws {
+        await dismissConversationView()
+        guard !isInvalidated else { throw CancellationError() }
         guard let rootViewController = getRootViewController() else {
-            print("[AgentforceModule] ⚠️ Could not find root view controller")
-            return
+            throw NSError(domain: "AgentforceModule", code: 1003,
+                          userInfo: [NSLocalizedDescriptionKey: "Could not find a view controller to present the conversation."])
+        }
+        guard rootViewController.presentedViewController == nil else {
+            throw NSError(domain: "AgentforceModule", code: 1004,
+                          userInfo: [NSLocalizedDescriptionKey: "Dismiss the current modal before launching a conversation."])
         }
 
         let hostingController = UIHostingController(rootView: conversationView)
         hostingController.modalPresentationStyle = .fullScreen
         hostingController.modalTransitionStyle = .coverVertical
 
-        rootViewController.present(hostingController, animated: true)
+        conversationViewController = hostingController
+        conversationLifecycle.setPresentation(presentationID)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            rootViewController.present(hostingController, animated: true) {
+                continuation.resume()
+            }
+        }
     }
 
     @MainActor
-    private func dismissConversation() {
-        guard let rootViewController = getRootViewController() else {
-            print("[AgentforceModule] ⚠️ Could not find root view controller for dismissal")
+    private func conversationCloseHandler(for presentationID: UUID) -> () -> Void {
+        { [weak self] in
+            Task { @MainActor [weak self] in
+                // A visible view must remain dismissible after client cleanup,
+                // while an outgoing view must not dismiss its replacement (even
+                // when both views display the same conversation).
+                guard let self, !self.isInvalidated else { return }
+                await self.conversationLifecycle.performForPresentation(presentationID) {
+                    await self.dismissConversationView()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func dismissConversationView() async {
+        if let task = conversationDismissalTask {
+            await task.value
             return
         }
-
-        if rootViewController.presentedViewController != nil {
-            // Dismiss the UI but preserve the conversation so it persists across launches
-            rootViewController.dismiss(animated: true)
+        guard let controller = conversationViewController, controller.presentingViewController != nil else {
+            conversationViewController = nil
+            conversationLifecycle.setPresentation(nil)
+            return
         }
+        let task = Task { @MainActor in
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                controller.dismiss(animated: true) {
+                    continuation.resume()
+                }
+            }
+        }
+        conversationDismissalTask = task
+        await task.value
+        if conversationViewController === controller {
+            conversationViewController = nil
+            conversationLifecycle.setPresentation(nil)
+        }
+        conversationDismissalTask = nil
     }
 
     @MainActor

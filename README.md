@@ -309,6 +309,11 @@ When you first launch the app, navigate to **Settings** and configure:
 3. Native conversation UI will appear
 4. Start chatting with your Service Agent!
 
+To open a fresh chat after **End Chat**, call
+`AgentforceService.startNewConversation()` directly. Use `launchConversation()`
+to reopen the existing transcript, and `dismissConversation()` to hide the UI
+while preserving it. See the [bridge lifecycle guide](AgentforceSDK-ReactNative-Bridge/README.md#starting-a-fresh-service-agent-conversation).
+
 ## 📁 Project Structure
 
 ```

@@ -178,6 +178,7 @@ targets:
       - path: Tests
         type: group
       - path: ../AgentforceSDK-ReactNative-Bridge/ios/Agentforce/Models/AgentMode.swift
+      - path: ../AgentforceSDK-ReactNative-Bridge/ios/Agentforce/BridgeConversationLifecycle.swift
       - path: ../AgentforceSDK-ReactNative-Bridge/ios/Agentforce/Providers/UnifiedCredentialProvider.swift
       - path: ../AgentforceSDK-ReactNative-Bridge/ios/Agentforce/Providers/BridgeViewComponentData.swift
       - path: ../AgentforceSDK-ReactNative-Bridge/ios/Agentforce/Providers/FabricContentHeight.swift

@@ -27,7 +27,7 @@ let package = Package(
     dependencies: [
         // This release manifest selects the -spm XCFrameworks and their matched
         // AgentforceService binary. Do not add the Service package separately.
-        .package(url: "https://github.com/salesforce/AgentforceMobileSDK-iOS.git", exact: "264.1.0"),
+        .package(url: "https://github.com/salesforce/AgentforceMobileSDK-iOS.git", exact: "264.2.0"),
         .package(url: "https://github.com/forcedotcom/SalesforceMobileInterfaces-iOS.git", from: "1.0.0"),
         .package(name: "ReactNative", path: rnBuildRoot.appendingPathComponent("xcframeworks").path),
         .package(name: "React-GeneratedCode", path: rnBuildRoot.appendingPathComponent("generated/ios").path),

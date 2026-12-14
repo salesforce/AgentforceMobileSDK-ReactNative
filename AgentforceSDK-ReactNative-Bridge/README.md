@@ -26,7 +26,7 @@ Your app must also include the Agentforce iOS SDK in the Podfile so the bridge c
 
 The npm package also ships `ios/Package.swift` for React Native's experimental
 SwiftPM integration (introduced in React Native 0.87). The manifest uses the
-Agentforce iOS `264.1.0` release, which selects its SwiftPM-specific SDK,
+Agentforce iOS `264.2.0` release, which selects its SwiftPM-specific SDK,
 Service, and Voice XCFrameworks. Set the consuming app's iOS deployment target
 to 17 or later before opting into React Native's SwiftPM integration. The React
 Native 0.77.3 sample app in this repository continues to use CocoaPods.
@@ -400,6 +400,41 @@ AgentforceService.setNavigationDelegate({
 and then reconfigures the agent, conversation state may still be rebuilt on the next
 launch — a platform constraint independent of `dismissConversation()`. Staying within a
 single Activity preserves history across dismiss/relaunch.
+
+---
+
+### Starting a fresh Service Agent conversation
+
+Configure the agent once, then choose whether to resume or start fresh:
+
+```typescript
+// Reuse the current conversation and transcript, including an ended chat.
+await AgentforceService.launchConversation();
+
+// Start a fresh conversation, for example on the next opening after End Chat.
+// This also works when the previous chat UI is still visible.
+await AgentforceService.startNewConversation();
+```
+
+On iOS, `startNewConversation()` ends the previous Service Agent session if it
+has not already ended, then creates a new client and conversation using the
+applied configuration. It preserves registered delegates and prechat fields.
+The new UI starts without the previous transcript; persisted Messaging data is
+not deleted. Do not call `closeConversation()` first or generate a random native
+session ID to request a fresh chat.
+
+End Chat retains the transcript and permits reactivation by sending a message.
+It is not a signal to repeatedly close/reset the SDK whenever an ended state is
+observed. Use an explicit user action to call `startNewConversation()` instead.
+
+Await each lifecycle call before starting another. Overlapping iOS configuration,
+launch, restart, close, reset, or dismissal calls reject; handle the error in the
+host UI and allow the user to retry after the pending operation completes. A
+successful start-new promise confirms presentation, not completion of server-side
+session initialization. Errors ending the outgoing session reject the call.
+
+See the [Service Agent lifecycle validation](https://github.com/salesforce/AgentforceMobileSDK-ReactNative/blob/main/docs/service-agent-lifecycle.md)
+for the manual regression checklist.
 
 ---
 

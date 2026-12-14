@@ -893,6 +893,15 @@ class AgentforceService {
    *
    * Use this when you want to start fresh instead of continuing an existing
    * conversation. Works for both Service Agent and Employee Agent modes.
+   * On iOS, Service Agent starts with a new client and conversation ID without
+   * deleting Messaging storage. The previous transcript is no longer shown;
+   * this operation does not erase persisted conversation data.
+   *
+   * Call this directly after End Chat when the next opening should be fresh.
+   * Use `launchConversation()` to reuse the existing conversation, including an
+   * ended transcript, or `dismissConversation()` to hide it while preserving it.
+   * Await lifecycle calls before starting another one; overlapping iOS calls
+   * reject while configuration, launch, restart, close, or dismissal is pending.
    *
    * @returns Promise<boolean> indicating success
    * @throws Error if SDK is not configured or start fails
