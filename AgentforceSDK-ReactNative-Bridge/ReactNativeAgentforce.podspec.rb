@@ -33,9 +33,9 @@ Pod::Spec.new do |s|
       end
       core.dependency "SharedUI/Binary", "~> 1.5", ">= 1.5.11"
     else
-      core.dependency "AgentforceSDK", "264.1.0"
-      core.dependency "AgentforceService", "264.1.0"
-      core.dependency "AgentforceVoice", "264.1.0"
+      core.dependency "AgentforceSDK", "264.2.0"
+      core.dependency "AgentforceService", "264.2.0"
+      core.dependency "AgentforceVoice", "264.2.0"
       core.dependency "SharedUI", "1.6.10"
     end
   end

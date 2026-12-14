@@ -44,9 +44,9 @@ def shared_pods
     pod 'AgentforceService', :path => AGENTFORCE_MONOREPO_ROOT
     pod 'AgentforceVoice', :path => AGENTFORCE_MONOREPO_ROOT
   else
-    pod 'AgentforceSDK', '264.1.0'
-    pod 'AgentforceService', '264.1.0'
-    pod 'AgentforceVoice', '264.1.0'
+    pod 'AgentforceSDK', '264.2.0'
+    pod 'AgentforceService', '264.2.0'
+    pod 'AgentforceVoice', '264.2.0'
   end
   pod 'Messaging-InApp-Core', '~> 1.13.0'
   # Messaging-Multimedia-Core vends SMIMultimediaCore.framework, which
@@ -57,7 +57,7 @@ def shared_pods
   # the framework is never embedded — surfacing as a dyld "Library not loaded"
   # crash once Service Agent voice is enabled. Declare it explicitly so it's
   # installed and embedded.
-  # Keep the Messaging family on the line required by AgentforceVoice 264.1.0.
+  # Keep the Messaging family on the line required by AgentforceVoice 264.2.0.
   pod 'Messaging-Multimedia-Core', '~> 1.13.0'
 
   # JWTKit is required by AgentforceService but not resolved automatically

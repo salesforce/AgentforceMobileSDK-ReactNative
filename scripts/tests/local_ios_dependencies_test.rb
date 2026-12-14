@@ -70,8 +70,8 @@ class LocalIOSDependenciesTest < Minitest::Test
     runtime = hooks
     runtime.shared_pods
     MODULES.each do |name|
-      assert_includes runtime.pods, [name, '264.0.0']
-      assert_equal '= 264.0.0', bridge_dependencies.find { |item| item.name == name }.requirement.to_s
+      assert_includes runtime.pods, [name, '264.2.0']
+      assert_equal '= 264.2.0', bridge_dependencies.find { |item| item.name == name }.requirement.to_s
     end
     assert_includes runtime.pods, ['SharedUI', '1.6.10']
     refute_includes bridge_dependencies.map(&:name), 'SharedUI/Binary'
