@@ -6,6 +6,7 @@
  */
 
 import { NativeModules, NativeEventEmitter, Platform, EmitterSubscription } from 'react-native';
+import { validateSpeechToText } from './SpeechToText';
 
 import {
   AgentConfig,
@@ -629,6 +630,12 @@ class AgentforceService {
     try {
       // Normalize config to ensure it has a type field
       const normalizedConfig = this.normalizeConfig(config);
+      if (!('type' in config) && Object.prototype.hasOwnProperty.call(config, 'speechToText')) {
+        throw Object.assign(new Error('speechToText requires an explicit service or employee type.'), {
+          code: 'STT_INVALID_CONFIGURATION',
+        });
+      }
+      await validateSpeechToText(normalizedConfig.speechToText, AgentforceModule);
       if (normalizedConfig.type === 'employee') {
         validateEmployeeAuthentication(normalizedConfig);
       }

@@ -10,6 +10,9 @@
 
 @interface RCT_EXTERN_MODULE(AgentforceModule, RCTEventEmitter)
 
+RCT_EXTERN_METHOD(getSpeechToTextContractVersion:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 // MARK: - Unified Configuration (New)
 
 RCT_EXTERN_METHOD(configureWithConfig:(NSDictionary *)config

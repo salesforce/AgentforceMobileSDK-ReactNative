@@ -69,3 +69,5 @@ export type {
   AgentSwitchEvent,
   ModifyUtteranceRequest,
 } from './UIDelegate';
+
+export type { SpeechToTextConfiguration, SpeechToTextValue, SpeechToTextErrorCode } from './SpeechToText';
