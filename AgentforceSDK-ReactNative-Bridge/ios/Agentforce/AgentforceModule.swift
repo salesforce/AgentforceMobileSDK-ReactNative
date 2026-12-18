@@ -34,6 +34,7 @@ class AgentforceModule: RCTEventEmitter {
 
     /// Unified credential provider for both Service and Employee agents
     private let credentialProvider = UnifiedCredentialProvider()
+    private let speechToText = BridgeSpeechToText(contract: .customerPreview)
 
     /// Agentforce client instance
     private var agentforceClient: AgentforceClient?
@@ -170,6 +171,11 @@ class AgentforceModule: RCTEventEmitter {
 
     // MARK: - Unified Configuration Method
 
+    @objc
+    func getSpeechToTextContractVersion(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        resolve(SpeechToTextContract.customerPreview.version)
+    }
+
     /// Configure the SDK with either Service or Employee agent settings.
     /// Expects a dictionary with 'type' field set to 'service' or 'employee'.
     /// This is the new unified configuration method.
@@ -204,13 +210,21 @@ class AgentforceModule: RCTEventEmitter {
                 logger?.log(error.localizedDescription, level: .error)
             }
             await performConversationOperation(code: "CONFIG_ERROR", resolve: resolve, reject: reject) {
+                // Reject invalid appearance before staging or tearing down a provider/client.
+                if let _ = try AppearanceConfiguration.themeMode(from: configDict) {
+                    if AppearanceConfiguration.hasOverrides(from: configDict) {
+                        throw AppearanceError.invalid("iOS cannot combine appearance.themeMode with sparse appearance overrides in the installed AgentforceSDK")
+                    }
+                } else { _ = try AppearanceConfiguration.theming(from: configDict) }
+                let selection = try SpeechToTextSelection.parse(configDict)
+                try speechToText.validate(selection, isPresented: conversationViewController?.presentingViewController != nil)
                 switch type {
                 case "service":
-                    try await configureServiceAgent(configDict, voiceSessionOptions: voiceSessionOptions)
+                    try await configureServiceAgent(configDict, voiceSessionOptions: voiceSessionOptions, speechSelection: selection)
                     return ["success": true, "mode": "service"]
 
                 case "employee":
-                    try await configureEmployeeAgent(configDict, voiceSessionOptions: voiceSessionOptions)
+                    try await configureEmployeeAgent(configDict, voiceSessionOptions: voiceSessionOptions, speechSelection: selection)
                     return ["success": true, "mode": "employee"]
 
                 default:
@@ -279,7 +293,8 @@ class AgentforceModule: RCTEventEmitter {
     @MainActor
     private func configureServiceAgent(
         _ configDict: [String: Any],
-        voiceSessionOptions: AgentforceVoiceSessionOptions
+        voiceSessionOptions: AgentforceVoiceSessionOptions,
+        speechSelection: SpeechToTextSelection?
     ) async throws {
         guard let config = ServiceAgentModeConfig.from(dictionary: configDict) else {
             throw AgentConfigError.missingRequiredField("serviceApiURL, organizationId, or esDeveloperName")
@@ -324,13 +339,20 @@ class AgentforceModule: RCTEventEmitter {
             internalFlags: internalFlagsForSDK(configDict)
         )
 
+        try await speechToText.bind(speechSelection) {
+            await closeCurrentConversation()
+            guard !isInvalidated else { throw CancellationError() }
+            cleanupClient()
+        }
+
         // Use .serviceAgent() mode with overrides for logger and navigation.
         var serviceConfig = ServiceAgentConfiguration(
             esDeveloperName: config.esDeveloperName,
             organizationId: config.organizationId,
             serviceApiURL: config.serviceApiURL,
             serviceUISettings: uiSettings,
-            forceConfigEndPoint: config.forceConfigEndPoint
+            forceConfigEndPoint: config.forceConfigEndPoint,
+            overrides: AgentforceConfigurationOverrides(speechRecognizer: speechToText.transcriber)
         )
         .withFeatureFlags(featureFlagSettings)
         .withLogger(bridgeLogger)
@@ -348,10 +370,8 @@ class AgentforceModule: RCTEventEmitter {
             serviceConfig = serviceConfig.setTheming(theming)
         }
 
-        // All throwing validation is complete; commit the Service Agent transition.
-        await closeCurrentConversation()
+        // Provider staging succeeded before the previous client was released.
         guard !isInvalidated else { throw CancellationError() }
-        cleanupClient()
         credentialProvider.configure(serviceAgent: config)
         currentMode = .service(config: config)
         navigationBarBuilder = nil
@@ -390,7 +410,8 @@ class AgentforceModule: RCTEventEmitter {
     @MainActor
     private func configureEmployeeAgent(
         _ configDict: [String: Any],
-        voiceSessionOptions: AgentforceVoiceSessionOptions
+        voiceSessionOptions: AgentforceVoiceSessionOptions,
+        speechSelection: SpeechToTextSelection?
     ) async throws {
         guard let config = EmployeeAgentModeConfig.from(dictionary: configDict) else {
             throw AgentConfigError.missingRequiredField("instanceUrl, organizationId, userId, or authentication")
@@ -429,22 +450,14 @@ class AgentforceModule: RCTEventEmitter {
             clientConfiguration.requiresClientRebuild(comparedTo: appliedEmployeeConfiguration)
 
         let needsNewClient = switchingModes || agentIdChanged || identityChanged ||
-            clientConfigurationChanged || agentforceClient == nil
+            clientConfigurationChanged || agentforceClient == nil || speechSelection != speechToText.selection
 
-        // Tear down any client whose identity or creation-time configuration is no longer valid.
-        if switchingModes {
-            print("[AgentforceModule] ⚠️ Switching from Service to Employee mode - cleaning up")
-            cleanupClient()
-        } else if agentIdChanged || identityChanged {
-            print("[AgentforceModule] ⚠️ Agent or account identity changed - cleaning up conversation")
-            await closeCurrentConversation()
-            cleanupClient()
-        } else if clientConfigurationChanged {
-            print("[AgentforceModule] ⚠️ Client configuration changed - cleaning up conversation to rebuild client")
-            await closeCurrentConversation()
-            cleanupClient()
-        } else if agentforceClient != nil {
-            print("[AgentforceModule] ✓ AgentId unchanged - preserving client and conversation")
+        if needsNewClient {
+            try await speechToText.bind(speechSelection) {
+                await closeCurrentConversation()
+                guard !isInvalidated else { throw CancellationError() }
+                cleanupClient()
+            }
         }
 
         // Configure unified credential provider for Employee Agent mode
@@ -530,6 +543,7 @@ class AgentforceModule: RCTEventEmitter {
             salesforceNetwork: network,
             salesforceNavigation: bridgeNavigation,
             salesforceLogger: bridgeLogger,
+            speechRecognizer: speechToText.transcriber,
             voiceSessionOptions: voiceSessionOptions
         )
 
@@ -759,7 +773,7 @@ class AgentforceModule: RCTEventEmitter {
             resolve(result)
         } catch {
             guard !isInvalidated else { return }
-            reject(code, error.localizedDescription, error)
+            reject((error as NSError).userInfo["code"] as? String ?? code, error.localizedDescription, error)
         }
     }
 
@@ -773,6 +787,7 @@ class AgentforceModule: RCTEventEmitter {
         guard let configuration = serviceAgentConfiguration else {
             throw AgentConfigError.notConfigured
         }
+        speechToText.stop()
         if let outgoing = currentConversation, !outgoing.hasEnded {
             try await outgoing.endConversation()
         }
@@ -836,7 +851,9 @@ class AgentforceModule: RCTEventEmitter {
         return conversation
     }
 
+    @MainActor
     private func closeCurrentConversation() async {
+        speechToText.stop()
         if let conversation = currentConversation {
             do {
                 try await conversation.closeConversation()
@@ -1395,7 +1412,8 @@ class AgentforceModule: RCTEventEmitter {
         // Release the client/conversation on the main actor (they were created there).
         // The `isInvalidated` guard on every bridge task prevents new work from racing
         // this teardown.
-        Task { @MainActor [weak self] in
+        Task { @MainActor [weak self, speechToText] in
+            speechToText.dispose()
             self?.cleanupClient()
         }
 
@@ -1409,6 +1427,8 @@ class AgentforceModule: RCTEventEmitter {
     /// Safe from `deinit`: only touches `modifyContinuations` and its lock.
     deinit {
         drainPendingContinuations()
+        let binding = speechToText
+        Task { @MainActor in binding.dispose() }
     }
 
     // MARK: - Cleanup
@@ -1651,6 +1671,7 @@ class AgentforceModule: RCTEventEmitter {
             guard !isInvalidated else { return }
             await performConversationOperation(code: "RESET_ERROR", resolve: resolve, reject: reject) {
                 await closeCurrentConversation()
+                speechToText.dispose()
                 cleanupClient()
                 currentMode = nil
                 credentialProvider.reset()
@@ -1713,6 +1734,7 @@ class AgentforceModule: RCTEventEmitter {
 
     @MainActor
     private func dismissConversationView() async {
+        speechToText.stop()
         if let task = conversationDismissalTask {
             await task.value
             return

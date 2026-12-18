@@ -37,6 +37,8 @@ import com.salesforce.android.agentforceservice.conversationservice.data.Copilot
 import com.salesforce.android.agentforceservice.conversationservice.data.CopilotAdditionalContext
 import com.salesforce.android.agentforceservice.voice.AgentforceVoiceSessionOptions
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.salesforce.android.reactagentforce.models.AgentMode as LocalAgentMode
 import com.salesforce.android.reactagentforce.models.EmployeeAgentModeConfig
 import com.salesforce.android.reactagentforce.models.EmployeeClientConfigurationPlan
@@ -100,6 +102,8 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
 
     // Unified credential provider for both modes
     private val credentialProvider = UnifiedCredentialProvider()
+    private val speechToText = BridgeSpeechToText()
+    private val configurationMutex = Mutex()
 
     // Current mode configuration
     private var currentMode: LocalAgentMode? = null
@@ -147,6 +151,26 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
      */
     @ReactMethod
     fun configure(config: ReadableMap, promise: Promise) {
+        scope.launch(Dispatchers.Main) {
+            configurationMutex.withLock {
+                try {
+                    if (config.hasKey("speechToText") && (!config.hasKey("type") || config.isNull("type"))) {
+                        throw SpeechToTextProviderException("STT_INVALID_CONFIGURATION", "speechToText requires an explicit service or employee type.")
+                    }
+                    val selection = SpeechToTextSelection.parse(config)
+                    speechToText.validate(selection, AgentforceConversationOverlay.isVisible.value)
+                    configureOnMain(config, selection, promise)
+                } catch (error: Exception) {
+                    promise.reject((error as? SpeechToTextProviderException)?.code ?: "CONFIG_ERROR", error.message, error)
+                }
+            }
+        }
+    }
+
+    @ReactMethod
+    fun getSpeechToTextContractVersion(promise: Promise) { promise.resolve(1) }
+
+    private suspend fun configureOnMain(config: ReadableMap, speechSelection: SpeechToTextSelection?, promise: Promise) {
         val type = config.getString("type")
 
         Log.d(TAG, "configure() called with type: $type")
@@ -160,8 +184,8 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
         voiceSessionOptions = parseVoiceSessionOptions(config)
 
         when (type) {
-            "service" -> configureServiceAgent(config, promise)
-            "employee" -> configureEmployeeAgent(config, promise)
+            "service" -> configureServiceAgent(config, promise, speechSelection)
+            "employee" -> configureEmployeeAgent(config, promise, speechSelection)
             null -> {
                 // Legacy mode - check if it has service agent fields
                 if (config.hasKey("serviceApiURL") && config.hasKey("organizationId") && config.hasKey("esDeveloperName")) {
@@ -183,7 +207,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
 
     // region Service Agent Configuration
 
-    private fun configureServiceAgent(config: ReadableMap, promise: Promise) {
+    private suspend fun configureServiceAgent(config: ReadableMap, promise: Promise, speechSelection: SpeechToTextSelection? = null) {
         val serviceConfig = ServiceAgentModeConfig.fromReadableMap(config)
         if (serviceConfig == null) {
             promise.reject("INVALID_CONFIG", "Missing required Service Agent configuration fields")
@@ -203,25 +227,27 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
         
         Log.d(TAG, "Configuring Service Agent - Org: ${serviceConfig.organizationId}")
         
-        // Configure unified credential provider
-        credentialProvider.configure(serviceConfig)
-        currentMode = LocalAgentMode.Service(serviceConfig)
-
-        // Also update the legacy ViewModel for backward compatibility
-        ensureViewModel()
-        viewModel?.updateConfiguration(
-            serviceApiURL = serviceConfig.serviceApiURL,
-            organizationId = serviceConfig.organizationId,
-            esDeveloperName = serviceConfig.esDeveloperName
-        )
-
-        scope.launch(Dispatchers.Main) {
-            // Destroy overlay and clear client on main thread to avoid
-            // "Method recordObserver must be called on the main thread" error
-            AgentforceConversationOverlay.destroy()
-            AgentforceClientHolder.clear()
-            appliedEmployeeConfiguration = null
+        run {
+            var clientReplacementStarted = false
             try {
+                speechToText.bind(speechSelection) {
+                    clientReplacementStarted = true
+                    AgentforceConversationOverlay.destroy()
+                    AgentforceClientHolder.clear()
+                    appliedEmployeeConfiguration = null
+                }
+                // Configure unified credential provider
+                credentialProvider.configure(serviceConfig)
+                currentMode = LocalAgentMode.Service(serviceConfig)
+
+                // Also update the legacy ViewModel for backward compatibility
+                ensureViewModel()
+                viewModel?.updateConfiguration(
+                    serviceApiURL = serviceConfig.serviceApiURL,
+                    organizationId = serviceConfig.organizationId,
+                    esDeveloperName = serviceConfig.esDeveloperName
+                )
+
                 // Build ServiceUISettings from JS config (use SDK defaults for omitted keys)
                 val uiSettings = serviceConfig.serviceUISettings?.let { raw ->
                     ServiceUISettings(
@@ -250,9 +276,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
                     .enableMultiModalInput(flags.enableMultiModalInput)
                     .enablePDFUpload(flags.enablePDFUpload)
                     .enableVoice(flags.enableVoice)
-                    // Speech-to-text (dictation) is not working as intended on Android, so
-                    // keep it disabled regardless of the SDK default (which is true).
-                    .enableSpeechToText(false)
+                    .enableSpeechToText(speechToText.manager != null)
                     .setupFlags(internalFlagsForSDK(config))
                     .build()
 
@@ -268,6 +292,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
                     .setLogger(bridgeLogger)
                     .setNavigation(bridgeNavigation)
                     .setVoiceSessionOptions(voiceSessionOptions)
+                speechToText.manager?.let(agentforceConfigBuilder::setVoiceManaging)
                 agentforceConfigBuilder.setPermission(permissions)
                 agentforceConfigBuilder.setBridgeVoiceModule()
                 theming?.let(agentforceConfigBuilder::setTheming)
@@ -303,7 +328,8 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
                 })
             } catch (e: Exception) {
                 Log.e(TAG, "Service Agent configuration failed", e)
-                promise.reject("CONFIG_ERROR", e.message, e)
+                if (clientReplacementStarted) speechToText.dispose()
+                promise.reject((e as? SpeechToTextProviderException)?.code ?: "CONFIG_ERROR", e.message, e)
             }
         }
     }
@@ -312,7 +338,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
 
     // region Employee Agent Configuration
 
-    private fun configureEmployeeAgent(config: ReadableMap, promise: Promise) {
+    private suspend fun configureEmployeeAgent(config: ReadableMap, promise: Promise, speechSelection: SpeechToTextSelection?) {
         val employeeConfig = EmployeeAgentModeConfig.fromReadableMap(config)
         if (employeeConfig == null) {
             promise.reject("INVALID_CONFIG", "Missing required Employee Agent configuration fields")
@@ -369,7 +395,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
             currentClientConfiguration.requiresClientRebuild(appliedEmployeeConfiguration)
 
         val needsNewClient = switchingModes || agentIdChanged || identityChanged || clientConfigurationChanged ||
-            AgentforceClientHolder.agentforceClient == null || activityChanged
+            AgentforceClientHolder.agentforceClient == null || activityChanged || speechSelection != speechToText.selection
 
         if (activityChanged) {
             Log.d(TAG, "Host Activity changed since last attach - forcing fresh client to avoid re-launch hang")
@@ -378,17 +404,17 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
             Log.d(TAG, "Client configuration changed - forcing fresh client to apply it")
         }
 
-        // Configure unified credential provider for Employee Agent mode
-        // UnifiedCredentialProvider will fetch fresh tokens from Mobile SDK automatically
-        scope.launch(Dispatchers.Main) {
+        fun applyEmployeeConfiguration() {
             credentialProvider.configure(employeeConfig)
             currentMode = LocalAgentMode.Employee(employeeConfig)
             // Persist employee agentId (editable in Settings tab)
             employeePrefs.edit().putString(KEY_EMPLOYEE_AGENT_ID, employeeConfig.agentId ?: "").apply()
-
             saveFeatureFlagsToPrefs(flags)
+        }
 
+        run {
             if (!needsNewClient) {
+                applyEmployeeConfiguration()
                 // Reuse the existing client and its conversation (credentials refresh automatically
                 // via UnifiedCredentialProvider). Preserves conversation history across re-launch.
                 Log.d(TAG, "AgentId unchanged - reusing existing client and conversation")
@@ -397,25 +423,28 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
                     putBoolean("success", true)
                     putString("mode", "employee")
                 })
-                return@launch
+                return@run
             }
 
             // Tear down the previous overlay/client/conversation before building a fresh one, so
             // launchConversation() recreates a conversation paired with the new client.
             Log.d(TAG, "Client identity or configuration changed - clearing client and conversation")
-            AgentforceConversationOverlay.destroy()
-            AgentforceClientHolder.clear()
-            appliedEmployeeConfiguration = null
+            var clientReplacementStarted = false
             try {
+                speechToText.bind(speechSelection) {
+                    clientReplacementStarted = true
+                    AgentforceConversationOverlay.destroy()
+                    AgentforceClientHolder.clear()
+                    appliedEmployeeConfiguration = null
+                }
+                applyEmployeeConfiguration()
                 // Create AgentforceConfiguration for FullConfig mode
                 val featureFlagSettings = AgentforceFeatureFlagSettings.builder()
                     .enableMultiAgent(currentClientConfiguration.enableMultiAgent)
                     .enableMultiModalInput(currentClientConfiguration.enableMultiModalInput)
                     .enablePDFUpload(currentClientConfiguration.enablePDFUpload)
                     .enableVoice(currentClientConfiguration.enableVoice)
-                    // Speech-to-text (dictation) is not working as intended on Android, so
-                    // keep it disabled regardless of the SDK default (which is true).
-                    .enableSpeechToText(false)
+                    .enableSpeechToText(speechToText.manager != null)
                     .setupFlags(currentClientConfiguration.internalFlags)
                     .build()
 
@@ -457,6 +486,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
                         )
                     )
                     .setVoiceSessionOptions(voiceSessionOptions)
+                speechToText.manager?.let(agentforceConfigBuilder::setVoiceManaging)
                 agentforceConfigBuilder.setPermission(permissions)
                 agentforceConfigBuilder.setBridgeVoiceModule()
                 theming?.let(agentforceConfigBuilder::setTheming)
@@ -501,7 +531,8 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
                 })
             } catch (e: Exception) {
                 Log.e(TAG, "Employee Agent configuration failed", e)
-                promise.reject("CONFIG_ERROR", e.message, e)
+                if (clientReplacementStarted) speechToText.dispose()
+                promise.reject((e as? SpeechToTextProviderException)?.code ?: "CONFIG_ERROR", e.message, e)
             }
         }
     }
@@ -510,7 +541,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
 
     // region Legacy Configuration (Backward Compatibility)
 
-    private fun configureLegacyServiceAgent(
+    private suspend fun configureLegacyServiceAgent(
         serviceApiURL: String,
         organizationId: String,
         esDeveloperName: String,
@@ -1130,6 +1161,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun closeConversation(promise: Promise) {
         scope.launch(Dispatchers.Main) {
+            speechToText.manager?.stopVoiceInput()
             AgentforceConversationOverlay.destroy()
             AgentforceClientHolder.clearConversation()
             viewModel?.closeConversation()
@@ -1153,6 +1185,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun dismissConversation(promise: Promise) {
         scope.launch(Dispatchers.Main) {
+            speechToText.manager?.stopVoiceInput()
             AgentforceConversationOverlay.hide()
             promise.resolve(Arguments.createMap().apply {
                 putBoolean("success", true)
@@ -1163,6 +1196,7 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun resetSettings(promise: Promise) {
         scope.launch(Dispatchers.Main) {
+            speechToText.dispose()
             AgentforceConversationOverlay.destroy()
             AgentforceClientHolder.clear()
             viewModel?.resetConfiguration()
@@ -1350,6 +1384,9 @@ class AgentforceModule(reactContext: ReactApplicationContext) :
     }
 
     override fun invalidate() {
+        val binding = speechToText
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) binding.dispose()
+        else android.os.Handler(android.os.Looper.getMainLooper()).post { binding.dispose() }
         super.invalidate()
         scope.cancel()
         viewModel = null

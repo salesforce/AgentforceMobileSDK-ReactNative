@@ -62,3 +62,5 @@ export {
   EMPLOYEE_AGENT_CONFIG,
   isEmployeeAgentConfigValid,
 } from './config/employeeAgentConfig';
+
+export type { SpeechToTextConfiguration, SpeechToTextValue, SpeechToTextErrorCode } from './types/SpeechToText';

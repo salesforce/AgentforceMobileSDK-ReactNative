@@ -1,5 +1,10 @@
 # Agentforce React Native Bridge
 
+> **Customer STT preview — SDK 264.2.0.** This branch relaxes the iOS snapshot
+> capability check for provider integration testing. Async finalization is disabled
+> on both platforms. Native composer limitations and pending real-provider E2E
+> validation are documented in the [STT preview guide](docs/speech-to-text.md).
+
 This directory contains the Agentforce bridge module: JavaScript API layer, sample app, and native iOS/Android code. Salesforce Mobile SDK is optional when the host supplies Employee Agent credentials directly.
 
 ## Installation

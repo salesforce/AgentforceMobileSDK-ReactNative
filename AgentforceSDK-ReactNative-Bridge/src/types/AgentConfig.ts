@@ -6,6 +6,7 @@
  */
 
 import type { VoiceOptions } from './VoiceOptions';
+import type { SpeechToTextConfiguration } from './SpeechToText';
 import type { AgentforceAppearance } from './AgentforceAppearance';
 
 /**
@@ -59,6 +60,9 @@ interface BaseAgentConfig {
    * preserve the SDK's default voice behavior on both platforms.
    */
   voiceOptions?: VoiceOptions;
+
+  /** Experimental SDK 264.2.0 customer preview; see docs/speech-to-text.md. */
+  speechToText?: SpeechToTextConfiguration;
 
   /**
    * Optional internal (experimental) SDK flags. If omitted, stored flags (or SDK
